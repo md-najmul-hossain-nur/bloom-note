@@ -41,6 +41,16 @@ a { color: inherit; }
 .wordmark-flower { display: grid; width: 35px; height: 35px; place-items: center; border-radius: 50%; color: var(--rose-dark); background: var(--rose-soft); font: 20px/1 ui-sans-serif, sans-serif; }
 .header-note { color: var(--muted); font-size: 11px; }
 .about-me { width: 100%; margin: 36px auto 0; padding: 20px 8px 0; border-top: 1px solid #e5e7eb; color: #657287; font-size: 13px; line-height: 1.6; text-align: center; }
+.about-me-links { display: flex; justify-content: center; gap: 16px; margin-top: 10px; }
+.about-me-links a { display: grid; width: 22px; height: 22px; place-items: center; color: #657287; text-decoration: none; }
+.about-me-links svg { width: 17px; height: 17px; fill: currentColor; }
+.about-me-links .social-facebook { color: #1877f2; }
+.about-me-links .social-instagram { color: #c13584; }
+.about-me-links .social-instagram svg { stroke: currentColor; stroke-width: 1.8; }
+.about-me-links .social-icon-dot { fill: currentColor; stroke: none; }
+.about-me-links .social-github { color: #24292f; }
+.about-me-links a:hover { opacity: .7; }
+.about-me-links a:focus-visible { outline: 2px solid var(--rose); outline-offset: 3px; }
 .about-me-name { font-weight: 500; }
 .about-me-separator { color: #9aa3b2; }
 .eyebrow { color: var(--rose-dark); font-size: 10px; font-weight: 800; letter-spacing: .15em; text-transform: uppercase; }
