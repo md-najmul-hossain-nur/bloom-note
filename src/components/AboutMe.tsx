@@ -12,10 +12,10 @@ const socialLinks = [
     label: "Instagram",
     href: "https://www.instagram.com/najmul_hossain_nur/?hl=en",
     icon: (
-      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <rect x="3.5" y="3.5" width="17" height="17" rx="5" />
-        <circle cx="12" cy="12" r="4" />
-        <circle className="social-icon-dot" cx="17.6" cy="6.8" r="1" />
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="3.25" y="3.25" width="17.5" height="17.5" rx="5.25" />
+        <circle cx="12" cy="12" r="4.25" />
+        <circle className="social-icon-dot" cx="17.75" cy="6.25" r="1.15" />
       </svg>
     ),
   },

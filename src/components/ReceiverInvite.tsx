@@ -5,7 +5,7 @@ import Link from "next/link";
 import { AboutMe } from "@/components/AboutMe";
 import { InviteArtwork, type InviteArtworkData } from "@/components/InviteArtwork";
 import type { FlowerLoopHandle } from "@/components/FlowerLoop";
-import type { YouTubePlayerHandle } from "@/components/YouTubePlayer";
+import type { MusicPlayerHandle } from "@/components/AudioPlayer";
 
 type Props = { token: string };
 type ReplyAnswer = "yes" | "no";
@@ -23,10 +23,11 @@ function formatDate(value: string) {
 
 export function ReceiverInvite({ token }: Props) {
   const flowerRef = useRef<FlowerLoopHandle>(null);
-  const songPlayerRef = useRef<YouTubePlayerHandle>(null);
+  const songPlayerRef = useRef<MusicPlayerHandle>(null);
   const [invite, setInvite] = useState<InviteResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
+  const [songPlaying, setSongPlaying] = useState(false);
   const [answer, setAnswer] = useState<ReplyAnswer | null>(null);
   const [freeTime, setFreeTime] = useState("");
   const [note, setNote] = useState("");
@@ -62,7 +63,15 @@ export function ReceiverInvite({ token }: Props) {
   function openInvite() {
     setOpen(true);
     flowerRef.current?.playFromBeginning();
-    songPlayerRef.current?.play();
+    songPlayerRef.current?.playClip();
+  }
+
+  function toggleSong() {
+    if (songPlaying) {
+      songPlayerRef.current?.pause();
+    } else {
+      songPlayerRef.current?.playClip();
+    }
   }
 
   function reviewAnswer() {
@@ -155,24 +164,17 @@ export function ReceiverInvite({ token }: Props) {
         <Link className="wordmark" href="/"><span className="wordmark-flower" aria-hidden="true">✿</span><span>little note</span></Link>
       </header>
       <section className="receiver-layout">
-        <div className={`receiver-stage ${open ? "opened" : ""}`}>
-          <InviteArtwork
-            invite={invite}
-            started={open}
-            autoplaySong
-            flowerRef={flowerRef}
-            songPlayerRef={songPlayerRef}
-          />
-          {!open && (
-            <button type="button" className="tap-to-open" onClick={openInvite}>
-              <span className="tap-heart" aria-hidden="true">✿</span>
-              <strong>Tap to open</strong>
-              <small>A little note was made just for you</small>
-            </button>
-          )}
-        </div>
-
-        {open && (
+        <InviteArtwork
+          invite={invite}
+          started={open}
+          flowerRef={flowerRef}
+          songPlayerRef={songPlayerRef}
+          songPlaying={songPlaying}
+          onToggleSong={toggleSong}
+          onSongPlaybackChange={setSongPlaying}
+          onOpen={openInvite}
+        >
+          {open && (
           <section className="reply-panel">
             {invite.template === "note" ? (
               confirmation ? (
@@ -241,7 +243,8 @@ export function ReceiverInvite({ token }: Props) {
             )}
             {error && <div className="error-banner" role="alert">{error}</div>}
           </section>
-        )}
+          )}
+        </InviteArtwork>
       </section>
       <footer className="receiver-footer">A small moment, made with care.</footer>
       <AboutMe />

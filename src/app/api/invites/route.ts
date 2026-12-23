@@ -13,7 +13,8 @@ const requestSchema = z.object({
   photoPath: z.string().max(220).nullable(),
   photoShape: z.enum(["square", "portrait", "story"]),
   flowerId: z.string().refine(isFlowerId),
-  youtubeVideoId: z.string().regex(/^[A-Za-z0-9_-]{11}$/),
+  audioPath: z.string().trim().min(1).max(220),
+  songTitle: z.string().trim().min(1).max(200),
   songStartSeconds: z.number().int().min(0).max(86_000),
   songEndSeconds: z.number().int().min(15).max(86_000),
   songLengthSeconds: z.union([z.literal(15), z.literal(30), z.literal(40)]),
@@ -54,6 +55,9 @@ export async function POST(request: NextRequest) {
     if (parsed.data.photoPath && !parsed.data.photoPath.startsWith(sender.photoPrefix)) {
       return NextResponse.json({ error: "That photo does not belong to this verified sender." }, { status: 400 });
     }
+    if (!parsed.data.audioPath.startsWith(sender.audioPrefix)) {
+      return NextResponse.json({ error: "That audio file does not belong to this verified sender." }, { status: 400 });
+    }
 
     const baseUrl = process.env.NEXT_PUBLIC_SITE_URL;
     if (!baseUrl) {
@@ -81,7 +85,9 @@ export async function POST(request: NextRequest) {
       photo_path: parsed.data.photoPath,
       photo_shape: parsed.data.photoShape,
       flower_id: parsed.data.flowerId,
-      youtube_video_id: parsed.data.youtubeVideoId,
+      youtube_video_id: null,
+      audio_path: parsed.data.audioPath,
+      youtube_title: parsed.data.songTitle,
       song_start_seconds: parsed.data.songStartSeconds,
       song_end_seconds: parsed.data.songEndSeconds,
       song_length_seconds: parsed.data.songLengthSeconds,

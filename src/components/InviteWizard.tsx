@@ -5,27 +5,25 @@ import NextImage from "next/image";
 import Link from "next/link";
 import {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
   type ChangeEvent,
-  type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import { FLOWERS, type FlowerId } from "@/lib/flowers";
 import { AboutMe } from "@/components/AboutMe";
+import { AudioPlayer, type MusicPlayerHandle } from "@/components/AudioPlayer";
 import { FlowerLoop, type FlowerLoopHandle } from "@/components/FlowerLoop";
 import { InviteArtwork } from "@/components/InviteArtwork";
-import { YouTubePlayer, type YouTubePlayerHandle } from "@/components/YouTubePlayer";
 
-type Song = {
-  id: string;
+type SelectedAudio = {
+  file: File;
   title: string;
-  channel: string;
-  thumbnail: string;
+  url: string;
   durationSeconds: number;
-  language?: string;
 };
 
 type DateMode = "sender" | "receiver" | "none";
@@ -42,8 +40,8 @@ function formatDuration(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-const featuredLanguages = ["Bangla", "Hindi", "English"] as const;
 const songLengthOptions = [15, 30, 40] as const;
+const acceptedAudioTypes = new Set(["audio/mpeg", "audio/mp3"]);
 
 function formatPreviewDate(value: string) {
   return new Date(value).toLocaleString(undefined, {
@@ -101,7 +99,7 @@ async function cropToWebp(source: string, area: Area, rotation: number) {
 
 export function InviteWizard() {
   const previewFlowerRef = useRef<FlowerLoopHandle>(null);
-  const previewSongRef = useRef<YouTubePlayerHandle>(null);
+  const previewSongRef = useRef<MusicPlayerHandle>(null);
   const songTimelineRef = useRef<HTMLDivElement>(null);
   const timelineDragOffset = useRef(0);
   const timelineDragging = useRef(false);
@@ -111,14 +109,12 @@ export function InviteWizard() {
   const [receiverName, setReceiverName] = useState("");
   const [message, setMessage] = useState("");
   const [flowerId, setFlowerId] = useState<FlowerId>("tulip");
-  const [search, setSearch] = useState("");
-  const [songs, setSongs] = useState<Song[]>([]);
-  const [featuredSongs, setFeaturedSongs] = useState<Song[]>([]);
-  const [featuredStatus, setFeaturedStatus] = useState<"idle" | "loading" | "loaded" | "error">("idle");
-  const [selectedSong, setSelectedSong] = useState<Song | null>(null);
+  const [selectedAudio, setSelectedAudio] = useState<SelectedAudio | null>(null);
+  const [audioPath, setAudioPath] = useState<string | null>(null);
   const [songStartSeconds, setSongStartSeconds] = useState(0);
   const [songLengthSeconds, setSongLengthSeconds] = useState(30);
   const [songPlayerReady, setSongPlayerReady] = useState(false);
+  const [previewSongPlaying, setPreviewSongPlaying] = useState(false);
   const [dateMode, setDateMode] = useState<DateMode>("receiver");
   const [proposedAt, setProposedAt] = useState("");
   const [email, setEmail] = useState("");
@@ -140,8 +136,14 @@ export function InviteWizard() {
   const [error, setError] = useState("");
   const [link, setLink] = useState("");
   const [copied, setCopied] = useState(false);
-  const [songLoading, setSongLoading] = useState(false);
   const [previewOpened, setPreviewOpened] = useState(false);
+  const selectedAudioUrl = selectedAudio?.url;
+
+  useEffect(() => {
+    return () => {
+      if (selectedAudioUrl) URL.revokeObjectURL(selectedAudioUrl);
+    };
+  }, [selectedAudioUrl]);
 
   const selectedFlower = useMemo(
     () => FLOWERS.find((flower) => flower.id === flowerId) || FLOWERS[0],
@@ -156,22 +158,6 @@ export function InviteWizard() {
   const onCropComplete = useCallback((_area: Area, pixels: Area) => {
     setCroppedArea(pixels);
   }, []);
-
-  async function loadFeaturedSongs(retry = false) {
-    if (featuredStatus !== "idle" && !retry) return;
-    setFeaturedStatus("loading");
-    setError("");
-    try {
-      const response = await fetch("/api/youtube/search?featured=1");
-      const result = await response.json() as { songs?: Song[]; error?: string };
-      if (!response.ok) throw new Error(result.error || "Popular songs could not be loaded.");
-      setFeaturedSongs(result.songs || []);
-      setFeaturedStatus("loaded");
-    } catch (featuredError) {
-      setFeaturedStatus("error");
-      setError(featuredError instanceof Error ? featuredError.message : "Popular songs could not be loaded.");
-    }
-  }
 
   function choosePhoto(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -220,61 +206,89 @@ export function InviteWizard() {
     }
   }
 
-  async function searchSongs(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (search.trim().length < 2) {
-      setError("Enter at least two characters to search for a song.");
+  function chooseAudio(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (
+      !file.name.toLowerCase().endsWith(".mp3") ||
+      (file.type !== "" && !acceptedAudioTypes.has(file.type))
+    ) {
+      setError("Choose an MP3 audio file.");
+      event.target.value = "";
       return;
     }
-    setSongLoading(true);
-    setSongs([]);
-    setError("");
-    try {
-      const response = await fetch(`/api/youtube/search?q=${encodeURIComponent(search.trim())}`);
-      const result = await response.json() as { songs?: Song[]; error?: string };
-      if (!response.ok) throw new Error(result.error || "Song search failed.");
-      setSongs(result.songs || []);
-      if (!result.songs?.length) setError("No embeddable songs were found. Try a different search.");
-    } catch (searchError) {
-      setError(searchError instanceof Error ? searchError.message : "Song search failed.");
-    } finally {
-      setSongLoading(false);
+    if (file.size === 0 || file.size > 4 * 1024 * 1024) {
+      setError("Choose an MP3 smaller than 4 MB.");
+      event.target.value = "";
+      return;
     }
+
+    const title = file.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim().slice(0, 200);
+    setSelectedAudio({
+      file,
+      title: title || "Uploaded song",
+      url: URL.createObjectURL(file),
+      durationSeconds: 0,
+    });
+    setAudioPath(null);
+    setSongStartSeconds(0);
+    setSongLengthSeconds(30);
+    setSongPlayerReady(false);
+    setPreviewSongPlaying(false);
+    setError("");
+    event.target.value = "";
   }
 
-  function chooseSong(song: Song) {
-    setSelectedSong(song);
+  function handleAudioDuration(duration: number) {
+    const durationSeconds = Math.floor(duration);
+    if (!Number.isFinite(durationSeconds) || durationSeconds < 15) {
+      setSelectedAudio(null);
+      setAudioPath(null);
+      setSongPlayerReady(false);
+      setError("Choose an MP3 that is at least 15 seconds long.");
+      return;
+    }
+    setSelectedAudio((current) => current ? { ...current, durationSeconds } : current);
+    setSongLengthSeconds(durationSeconds >= 30 ? 30 : 15);
     setSongStartSeconds(0);
-    setSongLengthSeconds(song.durationSeconds >= 30 ? 30 : 15);
-    setSongPlayerReady(false);
+    setSongPlayerReady(true);
     setError("");
   }
 
-  function changeSong() {
-    setSelectedSong(null);
+  function handleAudioError() {
+    setSelectedAudio(null);
+    setAudioPath(null);
     setSongPlayerReady(false);
     setSongStartSeconds(0);
     setSongLengthSeconds(30);
-    setSearch("");
-    setSongs([]);
+    setError("This MP3 could not be played. Try a different audio file.");
+  }
+
+  function changeSong() {
+    setSelectedAudio(null);
+    setAudioPath(null);
+    setSongPlayerReady(false);
+    setPreviewSongPlaying(false);
+    setSongStartSeconds(0);
+    setSongLengthSeconds(30);
     setError("");
   }
 
   function updateSongStartFromPointer(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!selectedSong || !songTimelineRef.current) return;
+    if (!selectedAudio || !songTimelineRef.current) return;
     const bounds = songTimelineRef.current.getBoundingClientRect();
-    const maxStart = Math.max(0, selectedSong.durationSeconds - songLengthSeconds);
-    const secondsPerPixel = selectedSong.durationSeconds / bounds.width;
+    const maxStart = Math.max(0, selectedAudio.durationSeconds - songLengthSeconds);
+    const secondsPerPixel = selectedAudio.durationSeconds / bounds.width;
     const proposedStart = (event.clientX - bounds.left - timelineDragOffset.current) * secondsPerPixel;
     setSongStartSeconds(Math.round(Math.min(maxStart, Math.max(0, proposedStart))));
   }
 
   function startTimelineDrag(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!selectedSong) return;
+    if (!selectedAudio) return;
     const bounds = event.currentTarget.getBoundingClientRect();
     const pointerX = event.clientX - bounds.left;
-    const clipLeft = (songStartSeconds / selectedSong.durationSeconds) * bounds.width;
-    const clipWidth = (songLengthSeconds / selectedSong.durationSeconds) * bounds.width;
+    const clipLeft = (songStartSeconds / selectedAudio.durationSeconds) * bounds.width;
+    const clipWidth = (songLengthSeconds / selectedAudio.durationSeconds) * bounds.width;
     timelineDragOffset.current = pointerX >= clipLeft && pointerX <= clipLeft + clipWidth
       ? pointerX - clipLeft
       : clipWidth / 2;
@@ -295,8 +309,8 @@ export function InviteWizard() {
   }
 
   function moveTimelineWithKeyboard(event: ReactKeyboardEvent<HTMLDivElement>) {
-    if (!selectedSong) return;
-    const maxStart = Math.max(0, selectedSong.durationSeconds - songLengthSeconds);
+    if (!selectedAudio) return;
+    const maxStart = Math.max(0, selectedAudio.durationSeconds - songLengthSeconds);
     const step = event.shiftKey ? 10 : 1;
     if (event.key === "ArrowLeft") {
       event.preventDefault();
@@ -355,11 +369,24 @@ export function InviteWizard() {
   }
 
   async function createInvitation() {
-    if (!verified || !selectedSong) return;
+    if (!verified || !selectedAudio || !songPlayerReady) return;
     setBusy(true);
     setError("");
     try {
       let uploadedPhotoPath = photoPath;
+      let uploadedAudioPath = audioPath;
+      if (!uploadedAudioPath) {
+        const formData = new FormData();
+        formData.append("audio", selectedAudio.file);
+        const upload = await fetch("/api/audio", { method: "POST", body: formData });
+        const uploadResult = await upload.json() as { audioPath?: string; error?: string };
+        if (!upload.ok || !uploadResult.audioPath) {
+          throw new Error(uploadResult.error || "The audio file could not be uploaded.");
+        }
+        uploadedAudioPath = uploadResult.audioPath;
+        setAudioPath(uploadedAudioPath);
+      }
+
       if (photoBlob && !uploadedPhotoPath) {
         const formData = new FormData();
         formData.append("photo", new File([photoBlob], "invite-photo.webp", { type: "image/webp" }));
@@ -383,7 +410,8 @@ export function InviteWizard() {
           photoPath: uploadedPhotoPath,
           photoShape: cropShape,
           flowerId,
-          youtubeVideoId: selectedSong.id,
+          audioPath: uploadedAudioPath,
+          songTitle: selectedAudio.title,
           songStartSeconds,
           songEndSeconds: songStartSeconds + songLengthSeconds,
           songLengthSeconds,
@@ -411,8 +439,8 @@ export function InviteWizard() {
         : "Add both names and a message before continuing.");
       return false;
     }
-    if (step === 3 && !selectedSong) {
-      setError("Choose a song before continuing.");
+    if (step === 3 && (!selectedAudio || !songPlayerReady)) {
+      setError("Choose an MP3 and wait for it to finish loading.");
       return false;
     }
     if (step === 4 && dateMode === "sender" && !proposedAt) {
@@ -431,8 +459,11 @@ export function InviteWizard() {
     if (!canContinue()) return;
     if (stepPosition < visibleSteps.length - 1) {
       const nextStep = visibleSteps[stepPosition + 1];
+      if (nextStep === 6) {
+        setPreviewOpened(false);
+        setPreviewSongPlaying(false);
+      }
       setStep(nextStep);
-      if (nextStep === 3) void loadFeaturedSongs();
     } else if (step === 7) {
       void createInvitation();
     }
@@ -476,7 +507,7 @@ export function InviteWizard() {
     "Your link",
   ];
 
-  const previewInvite = selectedSong ? {
+  const previewInvite = selectedAudio && selectedAudio.durationSeconds > 0 ? {
     receiverName: receiverName || "your favorite person",
     senderName: senderName || "you",
     message: message || "Your message will appear here.",
@@ -484,7 +515,9 @@ export function InviteWizard() {
     photoUrl: photoPreview || null,
     photoShape: cropShape,
     flower: selectedFlower,
-    youtubeVideoId: selectedSong.id,
+    songTitle: selectedAudio.title,
+    audioUrl: selectedAudio.url,
+    youtubeVideoId: null,
     songStartSeconds,
     songEndSeconds: songStartSeconds + songLengthSeconds,
     songLengthSeconds,
@@ -614,144 +647,101 @@ export function InviteWizard() {
 
         {step === 3 && (
           <section className="wizard-card">
-            <p className="section-lede">Choose a popular pick or search YouTube for a song.</p>
-            <form className="song-search" onSubmit={searchSongs}>
-              <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search a song or artist" maxLength={100} />
-              <button type="submit" className="button button-dark" disabled={songLoading}>{songLoading ? "Searching..." : "Search"}</button>
-            </form>
-            {!search.trim() && (
-              <div className="popular-picks">
-                <h2>Popular recent romantic songs</h2>
-                <p className="small-note">Popular single-track videos from established channels in the past 3 years, ranked by views. Bangla, Hindi, and English.</p>
-                {featuredStatus === "loading" && <p className="featured-status" role="status">Loading popular picks...</p>}
-                {featuredStatus === "error" && (
-                  <button type="button" className="text-button" onClick={() => void loadFeaturedSongs(true)}>
-                    Try loading popular picks again
-                  </button>
-                )}
-                {featuredStatus === "loaded" && featuredSongs.length === 0 && (
-                  <p className="featured-status" role="status">No recent popular picks matched. Search for a song or artist.</p>
-                )}
-                {featuredLanguages.map((language) => {
-                  const languageSongs = featuredSongs.filter((song) => song.language === language);
-                  if (!languageSongs.length) {
-                    return (
-                      <section className="featured-group" key={language} aria-label={`${language} song picks`}>
-                        <h3>{language}</h3>
-                        <p className="featured-status">No popular recent picks. Search by artist or song.</p>
-                      </section>
-                    );
-                  }
-                  return (
-                    <section className="featured-group" key={language} aria-label={`${language} song picks`}>
-                      <h3>{language}</h3>
-                      <div className="song-results">
-                        {languageSongs.map((song) => (
-                          <button
-                            type="button"
-                            key={`${language}-${song.id}`}
-                            onClick={() => chooseSong(song)}
-                            className={`song-result ${selectedSong?.id === song.id ? "chosen" : ""}`}
-                            aria-pressed={selectedSong?.id === song.id}
-                          >
-                            {song.thumbnail && <NextImage src={song.thumbnail} alt="" width={176} height={100} unoptimized />}
-                            <span><strong>{song.title}</strong><small>{song.channel} · {formatDuration(song.durationSeconds)}</small></span>
-                            <span className="song-action">{selectedSong?.id === song.id ? "Selected" : "Choose"}</span>
-                          </button>
-                        ))}
-                      </div>
-                    </section>
-                  );
-                })}
+            <p className="section-lede">Choose an MP3 you have permission to use. The invitation plays audio only—no music video is shown.</p>
+            <div className="photo-editor">
+              <div>
+                <strong>Choose audio <span>(MP3, up to 4 MB)</span></strong>
+                <p>Only the selected 15, 30, or 40 second part will play and loop.</p>
               </div>
-            )}
-            {songs.length > 0 && (
-              <div className="song-results">
-                {songs.map((song) => (
-                  <button type="button" key={song.id} onClick={() => chooseSong(song)} className={`song-result ${selectedSong?.id === song.id ? "chosen" : ""}`} aria-pressed={selectedSong?.id === song.id}>
-                    {song.thumbnail && <NextImage src={song.thumbnail} alt="" width={176} height={100} unoptimized />}
-                    <span><strong>{song.title}</strong><small>{song.channel} · {formatDuration(song.durationSeconds)}</small></span>
-                    <span className="song-action">{selectedSong?.id === song.id ? "Selected" : "Choose"}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-            {selectedSong && (
+              <label className="button button-outline audio-upload">
+                {selectedAudio ? "Change MP3" : "Choose MP3"}
+                <input type="file" accept=".mp3,audio/mpeg" onChange={chooseAudio} />
+              </label>
+            </div>
+            {selectedAudio && (
               <div className="song-controls">
                 <div className="selected-song-heading">
                   <div>
-                    <div className="selected-song-label">Selected song</div>
-                    <strong className="selected-song-title">{selectedSong.title}</strong>
+                    <div className="selected-song-label">Selected audio</div>
+                    <strong className="selected-song-title">{selectedAudio.title}</strong>
                   </div>
-                  <button type="button" className="text-button change-song-button" onClick={changeSong}>Change song</button>
+                  <button type="button" className="text-button change-song-button" onClick={changeSong}>Remove audio</button>
                 </div>
-                <YouTubePlayer
+                <AudioPlayer
                   ref={previewSongRef}
-                  key={selectedSong.id}
-                  videoId={selectedSong.id}
+                  key={selectedAudio.url}
+                  src={selectedAudio.url}
                   startSeconds={songStartSeconds}
                   endSeconds={songStartSeconds + songLengthSeconds}
-                  onReady={() => setSongPlayerReady(true)}
+                  onDurationChange={handleAudioDuration}
+                  onPlaybackChange={setPreviewSongPlaying}
+                  onError={handleAudioError}
                 />
-                <div className="clip-length-picker" aria-label="Song clip length">
-                  <span>Clip length</span>
-                  {songLengthOptions.map((length) => (
-                    <button
-                      type="button"
-                      key={length}
-                      className={`clip-length-option ${songLengthSeconds === length ? "active" : ""}`}
-                      aria-pressed={songLengthSeconds === length}
-                      disabled={length > selectedSong.durationSeconds}
-                      onClick={() => {
-                        setSongLengthSeconds(length);
-                        setSongStartSeconds(Math.min(songStartSeconds, selectedSong.durationSeconds - length));
-                      }}
-                    >
-                      {length}s
-                    </button>
-                  ))}
-                </div>
-                <div className="song-clip-timeline">
-                  <div
-                    ref={songTimelineRef}
-                    className="song-timeline-track"
-                    role="slider"
-                    tabIndex={0}
-                    aria-label="Selected song part"
-                    aria-orientation="horizontal"
-                    aria-valuemin={0}
-                    aria-valuemax={Math.max(0, selectedSong.durationSeconds - songLengthSeconds)}
-                    aria-valuenow={songStartSeconds}
-                    aria-valuetext={`${formatDuration(songStartSeconds)} to ${formatDuration(songStartSeconds + songLengthSeconds)}`}
-                    onPointerDown={startTimelineDrag}
-                    onPointerMove={moveTimelineWindow}
-                    onPointerUp={endTimelineDrag}
-                    onPointerCancel={endTimelineDrag}
-                    onKeyDown={moveTimelineWithKeyboard}
-                  >
-                    <span
-                      className="song-timeline-window"
-                      style={{
-                        left: `${(songStartSeconds / selectedSong.durationSeconds) * 100}%`,
-                        width: `${(songLengthSeconds / selectedSong.durationSeconds) * 100}%`,
-                      }}
-                    />
-                  </div>
-                  <div className="song-timeline-labels">
-                    <span>0:00</span>
-                    <strong>{formatDuration(songStartSeconds)} to {formatDuration(songStartSeconds + songLengthSeconds)}</strong>
-                    <span>{formatDuration(selectedSong.durationSeconds)}</span>
-                  </div>
-                </div>
-                <div className="clip-preview-actions">
-                  <button type="button" className="button button-dark" onClick={() => previewSongRef.current?.playClip()} disabled={!songPlayerReady}>
-                    Play selected part
-                  </button>
-                  <button type="button" className="button button-outline" onClick={() => previewSongRef.current?.pause()} disabled={!songPlayerReady}>
-                    Pause
-                  </button>
-                </div>
-                <p className="small-note">The YouTube player stays visible so you can play or pause and hear the selected part.</p>
+                {selectedAudio.durationSeconds === 0 ? (
+                  <p className="featured-status" role="status">Loading MP3 details...</p>
+                ) : (
+                  <>
+                    <div className="clip-length-picker" aria-label="Song clip length">
+                      <span>Clip length</span>
+                      {songLengthOptions.map((length) => (
+                        <button
+                          type="button"
+                          key={length}
+                          className={`clip-length-option ${songLengthSeconds === length ? "active" : ""}`}
+                          aria-pressed={songLengthSeconds === length}
+                          disabled={length > selectedAudio.durationSeconds}
+                          onClick={() => {
+                            setSongLengthSeconds(length);
+                            setSongStartSeconds(Math.min(songStartSeconds, selectedAudio.durationSeconds - length));
+                          }}
+                        >
+                          {length}s
+                        </button>
+                      ))}
+                    </div>
+                    <div className="song-clip-timeline">
+                      <div
+                        ref={songTimelineRef}
+                        className="song-timeline-track"
+                        role="slider"
+                        tabIndex={0}
+                        aria-label="Selected song part"
+                        aria-orientation="horizontal"
+                        aria-valuemin={0}
+                        aria-valuemax={Math.max(0, selectedAudio.durationSeconds - songLengthSeconds)}
+                        aria-valuenow={songStartSeconds}
+                        aria-valuetext={`${formatDuration(songStartSeconds)} to ${formatDuration(songStartSeconds + songLengthSeconds)}`}
+                        onPointerDown={startTimelineDrag}
+                        onPointerMove={moveTimelineWindow}
+                        onPointerUp={endTimelineDrag}
+                        onPointerCancel={endTimelineDrag}
+                        onKeyDown={moveTimelineWithKeyboard}
+                      >
+                        <span
+                          className="song-timeline-window"
+                          style={{
+                            left: `${(songStartSeconds / selectedAudio.durationSeconds) * 100}%`,
+                            width: `${(songLengthSeconds / selectedAudio.durationSeconds) * 100}%`,
+                          }}
+                        />
+                      </div>
+                      <div className="song-timeline-labels">
+                        <span>0:00</span>
+                        <strong>{formatDuration(songStartSeconds)} to {formatDuration(songStartSeconds + songLengthSeconds)}</strong>
+                        <span>{formatDuration(selectedAudio.durationSeconds)}</span>
+                      </div>
+                    </div>
+                    <div className="clip-preview-actions">
+                      <button type="button" className="button button-dark" onClick={() => previewSongRef.current?.playClip()} disabled={!songPlayerReady}>
+                        Play selected part
+                      </button>
+                      <button type="button" className="button button-outline" onClick={() => previewSongRef.current?.pause()} disabled={!songPlayerReady}>
+                        Pause
+                      </button>
+                    </div>
+                  </>
+                )}
+                <p className="small-note">The sender-provided MP3 is stored privately and only plays inside this invitation.</p>
               </div>
             )}
           </section>
@@ -827,31 +817,26 @@ export function InviteWizard() {
           <section className="wizard-card preview-step">
             <p className="section-lede">Tap the page to preview the reveal and what your person will see next.</p>
             {previewInvite && (
-              <div className="receiver-preview">
-                <div className={`receiver-stage ${previewOpened ? "opened" : ""}`}>
-                  <InviteArtwork
-                    invite={previewInvite}
-                    started={previewOpened}
-                    autoplaySong={previewOpened}
-                    flowerRef={previewFlowerRef}
-                    songPlayerRef={previewSongRef}
-                  />
-                  {!previewOpened && (
-                    <button
-                      type="button"
-                      className="tap-to-open"
-                      onClick={() => {
-                        setPreviewOpened(true);
-                        previewFlowerRef.current?.playFromBeginning();
-                        previewSongRef.current?.play();
-                      }}
-                    >
-                      <span className="tap-heart" aria-hidden="true">✿</span>
-                      <strong>Tap to open</strong>
-                      <small>A little note was made just for you</small>
-                    </button>
-                  )}
-                </div>
+              <InviteArtwork
+                invite={previewInvite}
+                started={previewOpened}
+                flowerRef={previewFlowerRef}
+                songPlayerRef={previewSongRef}
+                songPlaying={previewSongPlaying}
+                onToggleSong={() => {
+                  if (previewSongPlaying) {
+                    previewSongRef.current?.pause();
+                  } else {
+                    previewSongRef.current?.playClip();
+                  }
+                }}
+                onSongPlaybackChange={setPreviewSongPlaying}
+                onOpen={() => {
+                  setPreviewOpened(true);
+                  previewFlowerRef.current?.playFromBeginning();
+                  previewSongRef.current?.playClip();
+                }}
+              >
                 {previewOpened && (
                   <section className="reply-panel preview-reply-panel">
                     {previewInvite.template === "note" ? (
@@ -894,7 +879,7 @@ export function InviteWizard() {
                     )}
                   </section>
                 )}
-              </div>
+              </InviteArtwork>
             )}
             <div className="privacy-callout">Your email is not displayed on this page or included in the invitation link.</div>
           </section>
@@ -943,6 +928,10 @@ export function InviteWizard() {
             className="button button-outline"
             onClick={() => {
               setError("");
+              if (step === 6) {
+                setPreviewOpened(false);
+                setPreviewSongPlaying(false);
+              }
               setStep(visibleSteps[Math.max(0, stepPosition - 1)]);
             }}
             disabled={stepPosition === 0 || busy}

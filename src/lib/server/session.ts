@@ -20,5 +20,6 @@ export async function getVerifiedSender() {
   return {
     email: data.sender_email,
     photoPrefix: `${keyedHash(`photo-owner:${data.sender_email}`)}/`,
+    audioPrefix: `${keyedHash(`audio-owner:${data.sender_email}`)}/`,
   };
 }

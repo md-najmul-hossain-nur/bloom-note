@@ -1,9 +1,9 @@
-import { Resend } from "resend";
 import { z } from "zod";
 import { NextResponse, type NextRequest } from "next/server";
 import { FLOWERS } from "@/lib/flowers";
 import { getAdminClient } from "@/lib/server/admin";
 import { allowRate, hashToken, requestAddressKey } from "@/lib/server/security";
+import { allowOutgoingEmail, missingGmailConfiguration, sendEmail } from "@/lib/server/email";
 
 type RouteContext = { params: Promise<{ token: string }> };
 
@@ -32,7 +32,7 @@ export async function GET(_request: NextRequest, context: RouteContext) {
     const client = getAdminClient();
     const { data: invite, error } = await client
       .from("invites")
-      .select("id, template, receiver_name, sender_name, message, photo_path, photo_shape, flower_id, youtube_video_id, song_start_seconds, song_end_seconds, song_length_seconds, date_mode, proposed_at, expires_at")
+      .select("id, template, receiver_name, sender_name, message, photo_path, photo_shape, flower_id, audio_path, youtube_video_id, youtube_title, song_start_seconds, song_end_seconds, song_length_seconds, date_mode, proposed_at, expires_at")
       .eq("token_hash", hashToken(token))
       .maybeSingle();
     if (error) {
@@ -58,6 +58,18 @@ export async function GET(_request: NextRequest, context: RouteContext) {
       photoUrl = data.signedUrl;
     }
 
+    let audioUrl: string | null = null;
+    if (invite.audio_path) {
+      const { data, error: audioError } = await client.storage
+        .from("invite-audio")
+        .createSignedUrl(invite.audio_path, 15 * 60);
+      if (audioError) {
+        console.error("Could not create private audio link.", audioError);
+        return NextResponse.json({ error: "The invitation music is temporarily unavailable." }, { status: 503 });
+      }
+      audioUrl = data.signedUrl;
+    }
+
     return NextResponse.json(
       {
         invite: {
@@ -68,7 +80,9 @@ export async function GET(_request: NextRequest, context: RouteContext) {
           photoUrl,
           photoShape: invite.photo_shape,
           flower,
+          audioUrl,
           youtubeVideoId: invite.youtube_video_id,
+          songTitle: invite.youtube_title,
           songStartSeconds: invite.song_start_seconds,
           songEndSeconds: invite.song_end_seconds,
           songLengthSeconds: invite.song_length_seconds,
@@ -170,10 +184,21 @@ export async function POST(request: NextRequest, context: RouteContext) {
     }
 
     if (!reply.notification_sent_at) {
-      if (!process.env.RESEND_API_KEY || !process.env.RESEND_FROM) {
+      const missingEmailConfiguration = missingGmailConfiguration();
+      if (missingEmailConfiguration.length) {
         return NextResponse.json({
-          error: "Your reply is saved, but email needs RESEND_API_KEY and RESEND_FROM. Configure them in .env.local and restart, or set them in Vercel Project Settings > Environment Variables and redeploy. Then tap Send again.",
+          error: `Your reply is saved, but email needs ${missingEmailConfiguration.join(" and ")}. Set them in .env.local and restart, or in Vercel Project Settings > Environment Variables and redeploy. Then tap Send again.`,
         }, { status: 503 });
+      }
+      const emailLimit = await allowOutgoingEmail(request, invite.sender_email);
+      if (emailLimit === "address") {
+        return NextResponse.json({ error: "The sender’s email address has reached its daily email limit. Your reply is saved; try again tomorrow." }, { status: 429 });
+      }
+      if (emailLimit === "ip") {
+        return NextResponse.json({ error: "This connection has reached its daily email limit. Your reply is saved; try again tomorrow." }, { status: 429 });
+      }
+      if (emailLimit === "total") {
+        return NextResponse.json({ error: "The daily email limit has been reached. Your reply is saved; try again tomorrow." }, { status: 429 });
       }
       const isNoteReply = reply.answer === "note";
       const answerText = reply.answer === "yes" ? "Yes" : "No";
@@ -181,23 +206,22 @@ export async function POST(request: NextRequest, context: RouteContext) {
         ? `Their suggested time: ${new Date(reply.free_time).toLocaleString("en", { dateStyle: "long", timeStyle: "short" })}`
         : "";
       const noteText = reply.note || "";
-      const resend = new Resend(process.env.RESEND_API_KEY);
-      const { error: emailError } = await resend.emails.send({
-        from: process.env.RESEND_FROM,
-        to: invite.sender_email,
-        subject: isNoteReply
-          ? `${invite.receiver_name} replied to your note`
-          : `${invite.receiver_name} replied to your date invitation`,
-        text: isNoteReply
-          ? `${invite.receiver_name} sent you a reply:\n\n${noteText}`
-          : `${invite.receiver_name} replied: ${answerText}.${timeText ? ` ${timeText}` : ""}${noteText ? `\n\nMessage: ${noteText}` : ""}`,
-        html: isNoteReply
-          ? `<p><strong>${escapeHtml(invite.receiver_name)}</strong> replied to your note:</p><p>${escapeHtml(noteText)}</p>`
-          : `<p><strong>${escapeHtml(invite.receiver_name)}</strong> replied to your invitation: <strong>${answerText}</strong>.</p>${timeText ? `<p>${escapeHtml(timeText)}</p>` : ""}${noteText ? `<p>${escapeHtml(noteText)}</p>` : ""}`,
-      });
-      if (emailError) {
+      try {
+        await sendEmail({
+          to: invite.sender_email,
+          subject: isNoteReply
+            ? `${invite.receiver_name} replied to your note`
+            : `${invite.receiver_name} replied to your date invitation`,
+          text: isNoteReply
+            ? `${invite.receiver_name} sent you a reply:\n\n${noteText}`
+            : `${invite.receiver_name} replied: ${answerText}.${timeText ? ` ${timeText}` : ""}${noteText ? `\n\nMessage: ${noteText}` : ""}`,
+          html: isNoteReply
+            ? `<p><strong>${escapeHtml(invite.receiver_name)}</strong> replied to your note:</p><p>${escapeHtml(noteText)}</p>`
+            : `<p><strong>${escapeHtml(invite.receiver_name)}</strong> replied to your invitation: <strong>${answerText}</strong>.</p>${timeText ? `<p>${escapeHtml(timeText)}</p>` : ""}${noteText ? `<p>${escapeHtml(noteText)}</p>` : ""}`,
+        });
+      } catch (emailError) {
         console.error("Could not email the invitation reply.", emailError);
-        return NextResponse.json({ error: "Your reply is saved, but the sender could not be notified. Tap Send again to retry." }, { status: 503 });
+        return NextResponse.json({ error: "Your reply is saved, but Gmail could not notify the sender. Check the Gmail settings and tap Send again to retry." }, { status: 503 });
       }
 
       const { error: updateError } = await client

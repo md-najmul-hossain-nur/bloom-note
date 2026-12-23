@@ -6,6 +6,7 @@ import {
   useImperativeHandle,
   useRef,
 } from "react";
+import type { MusicPlayerHandle } from "@/components/AudioPlayer";
 
 type PlayerInstance = {
   playVideo(): void;
@@ -30,11 +31,7 @@ declare global {
   }
 }
 
-export type YouTubePlayerHandle = {
-  play: () => void;
-  pause: () => void;
-  playClip: () => void;
-};
+export type YouTubePlayerHandle = MusicPlayerHandle;
 
 type Props = {
   videoId: string;
@@ -43,10 +40,11 @@ type Props = {
   isOpen?: boolean;
   loop?: boolean;
   onReady?: () => void;
+  onPlaybackChange?: (playing: boolean) => void;
 };
 
 export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(
-  function YouTubePlayer({ videoId, startSeconds, endSeconds, isOpen = false, loop = false, onReady }, ref) {
+  function YouTubePlayer({ videoId, startSeconds, endSeconds, isOpen = false, loop = false, onReady, onPlaybackChange }, ref) {
     const containerRef = useRef<HTMLDivElement>(null);
     const playerRef = useRef<PlayerInstance | null>(null);
     const isOpenRef = useRef(isOpen);
@@ -54,11 +52,13 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(
     const endRef = useRef(endSeconds);
     const loopRef = useRef(loop);
     const onReadyRef = useRef(onReady);
+    const onPlaybackChangeRef = useRef(onPlaybackChange);
     isOpenRef.current = isOpen;
     startRef.current = startSeconds;
     endRef.current = endSeconds;
     loopRef.current = loop;
     onReadyRef.current = onReady;
+    onPlaybackChangeRef.current = onPlaybackChange;
 
     useImperativeHandle(ref, () => ({
       play: () => {
@@ -101,10 +101,17 @@ export const YouTubePlayer = forwardRef<YouTubePlayerHandle, Props>(
               if (cancelled) return;
               playerRef.current = event.target;
               onReadyRef.current?.();
+              onPlaybackChangeRef.current?.(false);
               if (isOpenRef.current) {
                 event.target.seekTo(startRef.current, true);
                 event.target.playVideo();
               }
+            },
+            onStateChange: (event: { data: number }) => {
+              if (!cancelled) onPlaybackChangeRef.current?.(event.data === 1);
+            },
+            onError: () => {
+              if (!cancelled) onPlaybackChangeRef.current?.(false);
             },
           },
         });
